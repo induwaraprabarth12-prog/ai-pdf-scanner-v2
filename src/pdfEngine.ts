@@ -12,7 +12,17 @@ export interface ProcessProgress {
   status: string;
 }
 
-function fileToDataUrl(file: File): Promise<string> {
+export function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  const clean = base64.includes(',') ? base64.split(',')[1] : base64;
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+export function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
@@ -21,8 +31,8 @@ function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
-export async function processPdfFile(
-  file: File,
+export async function processPdfBytes(
+  pdfBytes: ArrayBuffer,
   docId: string,
   aiSettings: AISettings,
   scanImagesWithAI: boolean,
@@ -30,7 +40,6 @@ export async function processPdfFile(
   endPage: number,
   onProgress: (p: ProcessProgress) => void
 ): Promise<{ pages: PageRecord[]; pdfBytes: ArrayBuffer; totalPages: number }> {
-  const pdfBytes = await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(pdfBytes.slice(0)) }).promise;
   const totalPages = pdf.numPages;
 
@@ -87,21 +96,21 @@ export async function processPdfFile(
   return { pages, pdfBytes, totalPages };
 }
 
-export async function processPhotoFiles(
-  files: File[],
+export async function processPhotoDataUrls(
+  dataUrls: string[],
   docId: string,
   aiSettings: AISettings,
   onProgress: (p: ProcessProgress) => void
 ): Promise<PageRecord[]> {
   const pages: PageRecord[] = [];
-  for (let i = 0; i < files.length; i++) {
+  for (let i = 0; i < dataUrls.length; i++) {
     const pageNum = i + 1;
     onProgress({
       current: pageNum,
-      total: files.length,
-      status: `Scanning photo ${pageNum} of ${files.length} with AI Vision...`
+      total: dataUrls.length,
+      status: `Scanning photo ${pageNum} of ${dataUrls.length} with AI Vision...`
     });
-    const imageDataUrl = await fileToDataUrl(files[i]);
+    const imageDataUrl = dataUrls[i];
     const text = await callAIVisionOCR(aiSettings, imageDataUrl);
 
     pages.push({
