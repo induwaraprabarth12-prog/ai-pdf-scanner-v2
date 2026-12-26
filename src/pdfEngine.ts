@@ -125,11 +125,34 @@ export async function processPhotoDataUrls(
   return pages;
 }
 
+interface PositionedTextItem {
+  str: string;
+  transform: number[];
+  width: number;
+  height: number;
+}
+
+function buildNormalizedWithMap(raw: string): { norm: string; map: number[] } {
+  let norm = '';
+  const map: number[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i].normalize('NFKC').toLowerCase();
+    if (/[\p{L}\p{N}]/u.test(ch)) {
+      for (let j = 0; j < ch.length; j++) {
+        norm += ch[j];
+        map.push(i);
+      }
+    }
+  }
+  return { norm, map };
+}
+
 export async function renderPdfPageToCanvas(
   pdfBytes: ArrayBuffer,
   pageNumber: number,
   canvas: HTMLCanvasElement,
-  scale: number
+  scale: number,
+  highlightQuote = ''
 ): Promise<void> {
   const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(pdfBytes.slice(0)) }).promise;
   const page = await pdf.getPage(pageNumber);
@@ -138,5 +161,86 @@ export async function renderPdfPageToCanvas(
   canvas.height = viewport.height;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+
   await page.render({ canvasContext: ctx, viewport }).promise;
+
+  const cleanQuote = highlightQuote.trim();
+  if (!cleanQuote) return;
+
+  const textContent = await page.getTextContent();
+  let fullText = '';
+  const spans: Array<{ start: number; end: number; item: PositionedTextItem }> = [];
+
+  for (const rawItem of textContent.items) {
+    if (
+      'str' in rawItem &&
+      'transform' in rawItem &&
+      'width' in rawItem &&
+      'height' in rawItem &&
+      rawItem.str
+    ) {
+      const start = fullText.length;
+      fullText += rawItem.str + ' ';
+      spans.push({
+        start,
+        end: fullText.length - 1,
+        item: rawItem as PositionedTextItem
+      });
+    }
+  }
+
+  if (spans.length === 0) return;
+
+  const { norm: normPage, map } = buildNormalizedWithMap(fullText);
+  const { norm: normQuote } = buildNormalizedWithMap(cleanQuote);
+  if (!normQuote) return;
+
+  const matchedRanges: Array<{ origStart: number; origEnd: number }> = [];
+
+  const fullIdx = normPage.indexOf(normQuote);
+  if (fullIdx !== -1) {
+    matchedRanges.push({
+      origStart: map[fullIdx],
+      origEnd: map[fullIdx + normQuote.length - 1]
+    });
+  } else {
+    const segments = cleanQuote
+      .split(/[.!?;,\n…]+|\.\.\./)
+      .map((s) => buildNormalizedWithMap(s).norm)
+      .filter((s) => s.length >= 6);
+
+    for (const seg of segments) {
+      const idx = normPage.indexOf(seg);
+      if (idx !== -1) {
+        matchedRanges.push({
+          origStart: map[idx],
+          origEnd: map[idx + seg.length - 1]
+        });
+      }
+    }
+  }
+
+  if (matchedRanges.length === 0) return;
+
+  ctx.save();
+  for (const sp of spans) {
+    const isHit = matchedRanges.some(
+      (r) => sp.end >= r.origStart && sp.start <= r.origEnd
+    );
+    if (!isHit) continue;
+
+    const tx = pdfjsLib.Util.transform(viewport.transform, sp.item.transform);
+    const fontHeight = Math.hypot(tx[2], tx[3]) || sp.item.height * scale || 12;
+    const x = tx[4] - 2;
+    const y = tx[5] - fontHeight * 0.88;
+    const w = Math.max(4, sp.item.width * scale + 4);
+    const h = fontHeight * 1.22;
+
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.34)';
+    ctx.fillRect(x, y, w, h);
+
+    ctx.fillStyle = 'rgba(186, 230, 253, 0.85)';
+    ctx.fillRect(x, y + h - 2, w, 2);
+  }
+  ctx.restore();
 }
