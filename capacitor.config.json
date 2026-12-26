@@ -1,0 +1,8 @@
+{
+  "appId": "com.aipdf.scanner",
+  "appName": "AI PDF Scanner",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}
