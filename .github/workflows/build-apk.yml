@@ -29,9 +29,10 @@ jobs:
       - name: Build web app
         run: npm run build
 
-      - name: Add Android platform & sync
+      - name: Add Android platform, permissions & sync
         run: |
           npx cap add android
+          sed -i 's|<application|    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n    <application|' android/app/src/main/AndroidManifest.xml
           npx cap sync android
 
       - name: Build Debug APK
