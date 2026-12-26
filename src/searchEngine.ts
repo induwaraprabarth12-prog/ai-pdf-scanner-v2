@@ -1,4 +1,4 @@
-import { callAIStrictSearch } from './aiProviders';
+import { callAIStrictSearch, callGeminiDirectPdfSearch } from './aiProviders';
 import { AISettings, PageRecord, StrictAIResult, VerifiedMatch } from './storage';
 
 function normalizeText(input: string): string {
@@ -130,13 +130,14 @@ export async function searchWithStrictAI(
   pages: PageRecord[],
   question: string,
   batchOffset = 0,
-  batchSize = 8
+  batchSize = 35
 ): Promise<StrictAIResult> {
   const nonEmptyPages = pages.filter((p) => p.text.trim().length > 0);
   if (nonEmptyPages.length === 0) {
     return {
       found: false,
-      summary: 'No readable text found. If this is a scanned PDF, enable AI Vision scan when uploading.',
+      summary:
+        'No extracted text found. If this is a scanned PDF, use "Direct Full PDF (Gemini)" mode or enable AI Vision during Upload.',
       matches: [],
       checkedPages: []
     };
@@ -199,6 +200,141 @@ export async function searchWithStrictAI(
       summary: 'AI API Error. Please check your Settings and API Key.',
       matches: [],
       checkedPages,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+
+export async function searchAllPagesAuto(
+  settings: AISettings,
+  pages: PageRecord[],
+  question: string,
+  onProgress: (status: string) => void
+): Promise<StrictAIResult> {
+  const nonEmptyPages = pages.filter((p) => p.text.trim().length > 0);
+  if (nonEmptyPages.length === 0) {
+    return {
+      found: false,
+      summary:
+        'No extracted text found. If this is a scanned PDF, use "Direct Full PDF (Gemini)" mode.',
+      matches: [],
+      checkedPages: []
+    };
+  }
+
+  const ordered = rankPagesForAI(nonEmptyPages, question);
+  const chunkSize = 40;
+  const allChecked: number[] = [];
+  const allMatches: VerifiedMatch[] = [];
+  const summaries: string[] = [];
+
+  for (let i = 0; i < ordered.length; i += chunkSize) {
+    const batch = ordered.slice(i, i + chunkSize);
+    const nums = batch.map((p) => p.pageNumber);
+    allChecked.push(...nums);
+    onProgress(`Scanning pages ${i + 1} to ${Math.min(i + chunkSize, ordered.length)} of ${ordered.length}...`);
+
+    try {
+      const raw = await callAIStrictSearch(settings, question, batch);
+      const parsed = parseAIJson(raw);
+      if (parsed.found) {
+        const verifiedInBatch: VerifiedMatch[] = [];
+        for (const m of parsed.matches) {
+          const target = batch.find((p) => p.pageNumber === Number(m.page));
+          if (!target || !m.exactQuote) continue;
+          const v = verifyQuoteOnPage(target, m.exactQuote);
+          if (v) verifiedInBatch.push(v);
+        }
+        if (verifiedInBatch.length > 0) {
+          allMatches.push(...verifiedInBatch);
+          if (parsed.summary) summaries.push(parsed.summary);
+          return {
+            found: true,
+            summary: summaries.join(' '),
+            matches: allMatches,
+            checkedPages: allChecked
+          };
+        }
+      }
+    } catch (err) {
+      return {
+        found: false,
+        summary: 'Stopped due to AI API error while scanning all pages.',
+        matches: [],
+        checkedPages: allChecked,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+
+  return {
+    found: false,
+    summary: `Checked all ${ordered.length} pages. This topic was not found in the document.`,
+    matches: [],
+    checkedPages: allChecked
+  };
+}
+
+export async function searchDirectFullPdf(
+  settings: AISettings,
+  pdfBytes: ArrayBuffer,
+  pages: PageRecord[],
+  totalPages: number,
+  question: string
+): Promise<StrictAIResult> {
+  try {
+    const raw = await callGeminiDirectPdfSearch(settings, question, pdfBytes);
+    const parsed = parseAIJson(raw);
+
+    if (!parsed.found) {
+      return {
+        found: false,
+        summary: parsed.summary || 'Not found in the PDF.',
+        matches: [],
+        checkedPages: Array.from({ length: totalPages }, (_, i) => i + 1)
+      };
+    }
+
+    const verifiedMatches: VerifiedMatch[] = [];
+    for (const m of parsed.matches) {
+      const pageNum = Number(m.page);
+      if (pageNum < 1 || pageNum > totalPages || !m.exactQuote) continue;
+      const targetPage = pages.find((p) => p.pageNumber === pageNum);
+      if (targetPage && targetPage.text.trim().length > 15) {
+        const verified = verifyQuoteOnPage(targetPage, m.exactQuote);
+        if (verified) verifiedMatches.push(verified);
+      } else {
+        verifiedMatches.push({
+          page: pageNum,
+          exactQuote: m.exactQuote.trim(),
+          verifiedLevel: 'normalized'
+        });
+      }
+    }
+
+    if (verifiedMatches.length === 0) {
+      return {
+        found: false,
+        summary:
+          'Blocked: The AI response could not be verified against the PDF pages.',
+        matches: [],
+        checkedPages: Array.from({ length: totalPages }, (_, i) => i + 1),
+        hallucinationBlocked: true
+      };
+    }
+
+    return {
+      found: true,
+      summary: parsed.summary,
+      matches: verifiedMatches,
+      checkedPages: Array.from({ length: totalPages }, (_, i) => i + 1)
+    };
+  } catch (err) {
+    return {
+      found: false,
+      summary: 'Direct PDF Search Error.',
+      matches: [],
+      checkedPages: [],
       error: err instanceof Error ? err.message : String(err)
     };
   }
