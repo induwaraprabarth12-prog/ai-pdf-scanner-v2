@@ -1,5 +1,58 @@
 import { AIProviderPreset, AISettings, PageRecord } from './storage';
 
+export const WORLD_LANGUAGES: string[] = [
+  'English',
+  'Sinhala (සිංහල)',
+  'Tamil (தமிழ்)',
+  'Hindi (हिन्दी)',
+  'Arabic (العربية)',
+  'Bengali (বাংলা)',
+  'Chinese - Simplified (简体中文)',
+  'Chinese - Traditional (繁體中文)',
+  'Japanese (日本語)',
+  'Korean (한국어)',
+  'French (Français)',
+  'German (Deutsch)',
+  'Spanish (Español)',
+  'Portuguese (Português)',
+  'Russian (Русский)',
+  'Italian (Italiano)',
+  'Dutch (Nederlands)',
+  'Turkish (Türkçe)',
+  'Urdu (اردو)',
+  'Persian / Farsi (فارسی)',
+  'Thai (ไทย)',
+  'Vietnamese (Tiếng Việt)',
+  'Indonesian (Bahasa Indonesia)',
+  'Malay (Bahasa Melayu)',
+  'Filipino / Tagalog',
+  'Burmese (မြန်မာ)',
+  'Khmer (ខ្មែរ)',
+  'Nepali (नेपाली)',
+  'Punjabi (ਪੰਜਾਬੀ)',
+  'Marathi (मराठी)',
+  'Telugu (తెలుగు)',
+  'Malayalam (മലയാളം)',
+  'Kannada (ಕನ್ನಡ)',
+  'Gujarati (ગુજરાતી)',
+  'Hebrew (עברית)',
+  'Greek (Ελληνικά)',
+  'Polish (Polski)',
+  'Ukrainian (Українська)',
+  'Czech (Čeština)',
+  'Romanian (Română)',
+  'Hungarian (Magyar)',
+  'Swedish (Svenska)',
+  'Norwegian (Norsk)',
+  'Danish (Dansk)',
+  'Finnish (Suomi)',
+  'Swahili (Kiswahili)',
+  'Amharic (አማርኛ)',
+  'Hausa',
+  'Yoruba',
+  'Zulu'
+];
+
 export const AI_PROVIDERS: AIProviderPreset[] = [
   {
     id: 'gemini',
@@ -200,7 +253,9 @@ export function getDefaultSettings(): AISettings {
     model: preset.defaultModel,
     apiKey: '',
     customHeaderName: '',
-    customHeaderPrefix: 'Bearer '
+    customHeaderPrefix: 'Bearer ',
+    pdfLanguage: 'Auto-Detect',
+    chatLanguage: 'Same as Question (Auto)'
   };
 }
 
@@ -354,9 +409,13 @@ export async function testAIConnection(settings: AISettings): Promise<string> {
 }
 
 export async function callAIVisionOCR(settings: AISettings, imageDataUrl: string): Promise<string> {
+  const langHint =
+    settings.pdfLanguage && settings.pdfLanguage !== 'Auto-Detect'
+      ? `The document text is primarily in ${settings.pdfLanguage}. `
+      : '';
   return sendWithRetry(
     settings,
-    'You are a universal multilingual OCR engine. Transcribe ALL visible text in this image verbatim in its original language and script (Latin, Sinhala, Tamil, Arabic, Chinese, Japanese, Korean, Hindi, Cyrillic, etc.). Do NOT translate, summarize, or invent anything.',
+    `You are a universal multilingual OCR engine. ${langHint}Transcribe ALL visible text in this image verbatim in its original language and script. Do NOT translate, summarize, or invent anything.`,
     'Extract all visible text from this page word-for-word in its original script.',
     imageDataUrl
   );
@@ -371,22 +430,33 @@ export async function callAIStrictSearch(
     .map((p) => `[PAGE ${p.pageNumber}]\n${p.text}\n[/PAGE ${p.pageNumber}]`)
     .join('\n\n');
 
+  const pdfLangRule =
+    settings.pdfLanguage && settings.pdfLanguage !== 'Auto-Detect'
+      ? `The document content is primarily in ${settings.pdfLanguage}.`
+      : 'The document content may be in any language.';
+
+  const chatLangRule =
+    settings.chatLanguage && settings.chatLanguage !== 'Same as Question (Auto)'
+      ? `You MUST write the "summary" field in ${settings.chatLanguage}.`
+      : 'Write the "summary" field in the SAME language as the user question.';
+
   const systemPrompt = `You are a strictly factual, multilingual document verification assistant.
 STRICT RULES:
 1. Read ONLY the provided [PAGE N] excerpts. NEVER guess, extrapolate, or use outside knowledge.
-2. The user question and the PDF content may be in ANY language (or different languages).
-3. If the requested topic/information is NOT explicitly present in these excerpts, return ONLY:
+2. ${pdfLangRule}
+3. ${chatLangRule}
+4. If the requested topic/information is NOT explicitly present in these excerpts, return ONLY:
    {"found": false, "summary": "Not found in the checked PDF pages.", "matches": []}
-   (Translate "Not found in the checked PDF pages." into the user's question language if they asked in another language.)
-4. If it IS found, return ONLY valid JSON:
+   (Translate that "summary" message into the required reply language from Rule 3.)
+5. If it IS found, return ONLY valid JSON:
    {
      "found": true,
-     "summary": "A brief, accurate explanation in the SAME language as the user's question, based strictly on the document.",
+     "summary": "A brief, accurate explanation in the required reply language from Rule 3, based strictly on the document.",
      "matches": [
        { "page": 12, "exactQuote": "verbatim substring copied character-for-character from inside [PAGE 12]" }
      ]
    }
-5. CRITICAL: Every "exactQuote" MUST be copied verbatim in the ORIGINAL language/script of [PAGE N] (DO NOT translate "exactQuote"), so TypeScript code can verify it 100%.`;
+6. CRITICAL: Every "exactQuote" MUST be copied verbatim in the ORIGINAL language/script of [PAGE N] (DO NOT translate "exactQuote"), so TypeScript code can verify it 100%.`;
 
   return sendWithRetry(
     settings,
