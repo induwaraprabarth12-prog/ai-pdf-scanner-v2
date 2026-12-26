@@ -1,9 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { FilePicker } from '@capawesome/capacitor-file-picker';
 import { AI_PROVIDERS, loadSettings, saveSettings, testAIConnection } from './aiProviders';
 import {
   ProcessProgress,
-  processPdfFile,
-  processPhotoFiles,
+  base64ToArrayBuffer,
+  fileToDataUrl,
+  processPdfBytes,
+  processPhotoDataUrls,
   renderPdfPageToCanvas
 } from './pdfEngine';
 import { searchWithStrictAI } from './searchEngine';
@@ -41,6 +45,8 @@ export default function App() {
   const [viewerScale, setViewerScale] = useState<number>(1.3);
   const [highlightedQuote, setHighlightedQuote] = useState<string>('');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   const [settings, setSettings] = useState<AISettings>(() => loadSettings());
   const [testMsg, setTestMsg] = useState<string>('');
@@ -73,32 +79,112 @@ export default function App() {
     }
   }, [tab, activeDoc, viewerPage, viewerScale]);
 
-  async function handlePdfUpload(e: React.ChangeEvent<HTMLInputElement>) {
+  async function saveProcessedPdf(bytes: ArrayBuffer, fileName: string) {
+    const docId = `pdf_${Date.now()}`;
+    const res = await processPdfBytes(
+      bytes,
+      docId,
+      settings,
+      scanImagesWithAI,
+      startPage,
+      endPage,
+      setProgress
+    );
+    const doc: DocumentRecord = {
+      id: docId,
+      name: fileName,
+      type: 'pdf',
+      totalPages: res.totalPages,
+      createdAt: Date.now(),
+      pdfBytes: res.pdfBytes
+    };
+    await saveDocumentAndPages(doc, res.pages);
+    await refreshDocs(docId);
+    setTab('search');
+  }
+
+  async function saveProcessedPhotos(dataUrls: string[]) {
+    const docId = `photos_${Date.now()}`;
+    const extracted = await processPhotoDataUrls(dataUrls, docId, settings, setProgress);
+    const doc: DocumentRecord = {
+      id: docId,
+      name: `Photos (${dataUrls.length} pages)`,
+      type: 'photos',
+      totalPages: extracted.length,
+      createdAt: Date.now()
+    };
+    await saveDocumentAndPages(doc, extracted);
+    await refreshDocs(docId);
+    setTab('search');
+  }
+
+  async function onPickPdfClick() {
+    if (Capacitor.isNativePlatform()) {
+      setProcessing(true);
+      try {
+        const picked = await FilePicker.pickFiles({
+          types: ['application/pdf'],
+          limit: 1,
+          readData: true
+        });
+        const file = picked.files[0];
+        if (!file) return;
+        if (!file.data) throw new Error('Could not read PDF file data.');
+        const bytes = base64ToArrayBuffer(file.data);
+        await saveProcessedPdf(bytes, file.name || 'document.pdf');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!msg.toLowerCase().includes('cancel')) {
+          alert(`PDF Error: ${msg}`);
+        }
+      } finally {
+        setProcessing(false);
+        setProgress(null);
+      }
+    } else {
+      pdfInputRef.current?.click();
+    }
+  }
+
+  async function onPickPhotosClick() {
+    if (Capacitor.isNativePlatform()) {
+      setProcessing(true);
+      try {
+        const picked = await FilePicker.pickImages({
+          limit: 0,
+          readData: true
+        });
+        if (!picked.files || picked.files.length === 0) return;
+        const dataUrls = picked.files
+          .filter((f) => Boolean(f.data))
+          .map((f) =>
+            f.data!.startsWith('data:')
+              ? f.data!
+              : `data:${f.mimeType || 'image/jpeg'};base64,${f.data}`
+          );
+        if (dataUrls.length === 0) throw new Error('Could not read selected photos.');
+        await saveProcessedPhotos(dataUrls);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!msg.toLowerCase().includes('cancel')) {
+          alert(`Photo Error: ${msg}`);
+        }
+      } finally {
+        setProcessing(false);
+        setProgress(null);
+      }
+    } else {
+      photoInputRef.current?.click();
+    }
+  }
+
+  async function handleWebPdfUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     setProcessing(true);
-    const docId = `pdf_${Date.now()}`;
     try {
-      const res = await processPdfFile(
-        file,
-        docId,
-        settings,
-        scanImagesWithAI,
-        startPage,
-        endPage,
-        setProgress
-      );
-      const doc: DocumentRecord = {
-        id: docId,
-        name: file.name,
-        type: 'pdf',
-        totalPages: res.totalPages,
-        createdAt: Date.now(),
-        pdfBytes: res.pdfBytes
-      };
-      await saveDocumentAndPages(doc, res.pages);
-      await refreshDocs(docId);
-      setTab('search');
+      const bytes = await file.arrayBuffer();
+      await saveProcessedPdf(bytes, file.name);
     } catch (err) {
       alert(`PDF Error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -108,24 +194,15 @@ export default function App() {
     }
   }
 
-  async function handlePhotosUpload(e: React.ChangeEvent<HTMLInputElement>) {
+  async function handleWebPhotosUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const list = e.target.files;
     if (!list || list.length === 0) return;
     const files = Array.from(list);
     setProcessing(true);
-    const docId = `photos_${Date.now()}`;
     try {
-      const extracted = await processPhotoFiles(files, docId, settings, setProgress);
-      const doc: DocumentRecord = {
-        id: docId,
-        name: `Photos (${files.length} pages)`,
-        type: 'photos',
-        totalPages: extracted.length,
-        createdAt: Date.now()
-      };
-      await saveDocumentAndPages(doc, extracted);
-      await refreshDocs(docId);
-      setTab('search');
+      // Read all files into memory immediately before async AI requests
+      const dataUrls = await Promise.all(files.map((f) => fileToDataUrl(f)));
+      await saveProcessedPhotos(dataUrls);
     } catch (err) {
       alert(`Photo Error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -310,28 +387,39 @@ export default function App() {
               </div>
 
               <div className="row" style={{ marginTop: 14 }}>
-                <label className="btn btn-primary" style={{ margin: 0, color: 'white' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={processing}
+                  onClick={onPickPdfClick}
+                >
                   Upload PDF
-                  <input
-                    type="file"
-                    accept="application/pdf"
-                    hidden
-                    disabled={processing}
-                    onChange={handlePdfUpload}
-                  />
-                </label>
-                <label className="btn btn-success" style={{ margin: 0, color: 'white' }}>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-success"
+                  disabled={processing}
+                  onClick={onPickPhotosClick}
+                >
                   Upload Photos (AI Vision)
-                  <input
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    hidden
-                    disabled={processing}
-                    onChange={handlePhotosUpload}
-                  />
-                </label>
+                </button>
               </div>
+
+              <input
+                ref={pdfInputRef}
+                type="file"
+                accept="application/pdf"
+                hidden
+                onChange={handleWebPdfUpload}
+              />
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                hidden
+                onChange={handleWebPhotosUpload}
+              />
 
               {processing && progress && (
                 <div style={{ marginTop: 12 }}>
