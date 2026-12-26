@@ -1,7 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { FilePicker } from '@capawesome/capacitor-file-picker';
-import { AI_PROVIDERS, loadSettings, saveSettings, testAIConnection } from './aiProviders';
+import {
+  AI_PROVIDERS,
+  WORLD_LANGUAGES,
+  loadSettings,
+  saveSettings,
+  testAIConnection
+} from './aiProviders';
 import {
   ProcessProgress,
   base64ToArrayBuffer,
@@ -265,6 +271,11 @@ export default function App() {
 
   const preset = AI_PROVIDERS.find((p) => p.id === settings.providerId);
   const currentPageData = pages.find((p) => p.pageNumber === viewerPage);
+  const isCustomPdfLang =
+    settings.pdfLanguage !== 'Auto-Detect' && !WORLD_LANGUAGES.includes(settings.pdfLanguage);
+  const isCustomChatLang =
+    settings.chatLanguage !== 'Same as Question (Auto)' &&
+    !WORLD_LANGUAGES.includes(settings.chatLanguage);
 
   return (
     <div className="app-shell">
@@ -272,7 +283,7 @@ export default function App() {
         <h1>AI PDF & Photo Scanner</h1>
         <div className="muted">
           {activeDoc
-            ? `${activeDoc.name} (${activeDoc.totalPages} pages) • All Languages`
+            ? `${activeDoc.name} (${activeDoc.totalPages} pages)`
             : 'Upload any PDF or Photos (All World Languages)'}
         </div>
       </header>
@@ -281,10 +292,75 @@ export default function App() {
         {tab === 'search' && (
           <>
             <div className="card">
-              <h2>Ask About Your PDF / Photos (Any Language)</h2>
+              <h2>Language Settings (PDF & Chat)</h2>
+              <div className="row">
+                <div>
+                  <label>PDF / Photo Language</label>
+                  <select
+                    value={isCustomPdfLang ? '__custom__' : settings.pdfLanguage}
+                    onChange={(e) =>
+                      updateField(
+                        'pdfLanguage',
+                        e.target.value === '__custom__' ? '' : e.target.value
+                      )
+                    }
+                  >
+                    <option value="Auto-Detect">Auto-Detect (Any Language)</option>
+                    {WORLD_LANGUAGES.map((lang) => (
+                      <option key={lang} value={lang}>
+                        {lang}
+                      </option>
+                    ))}
+                    <option value="__custom__">Other (Type Any Language)</option>
+                  </select>
+                  {isCustomPdfLang && (
+                    <input
+                      type="text"
+                      style={{ marginTop: 6 }}
+                      value={settings.pdfLanguage}
+                      onChange={(e) => updateField('pdfLanguage', e.target.value)}
+                      placeholder="Type PDF language..."
+                    />
+                  )}
+                </div>
+
+                <div>
+                  <label>Chat / Reply Language</label>
+                  <select
+                    value={isCustomChatLang ? '__custom__' : settings.chatLanguage}
+                    onChange={(e) =>
+                      updateField(
+                        'chatLanguage',
+                        e.target.value === '__custom__' ? '' : e.target.value
+                      )
+                    }
+                  >
+                    <option value="Same as Question (Auto)">Same as Question (Auto)</option>
+                    {WORLD_LANGUAGES.map((lang) => (
+                      <option key={lang} value={lang}>
+                        {lang}
+                      </option>
+                    ))}
+                    <option value="__custom__">Other (Type Any Language)</option>
+                  </select>
+                  {isCustomChatLang && (
+                    <input
+                      type="text"
+                      style={{ marginTop: 6 }}
+                      value={settings.chatLanguage}
+                      onChange={(e) => updateField('chatLanguage', e.target.value)}
+                      placeholder="Type reply language..."
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="card">
+              <h2>Ask About Your PDF / Photos</h2>
               <textarea
                 dir="auto"
-                placeholder="Describe what you are looking for in any language (e.g., Does this document mention warranty terms?)..."
+                placeholder="Describe what you are looking for in any language..."
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -355,7 +431,35 @@ export default function App() {
         {tab === 'upload' && (
           <>
             <div className="card">
-              <h2>Upload PDF or Photos (All Languages)</h2>
+              <h2>Upload PDF or Photos</h2>
+              <label>PDF / Photo Document Language (for AI Vision OCR)</label>
+              <select
+                value={isCustomPdfLang ? '__custom__' : settings.pdfLanguage}
+                onChange={(e) =>
+                  updateField(
+                    'pdfLanguage',
+                    e.target.value === '__custom__' ? '' : e.target.value
+                  )
+                }
+              >
+                <option value="Auto-Detect">Auto-Detect (Any Language)</option>
+                {WORLD_LANGUAGES.map((lang) => (
+                  <option key={lang} value={lang}>
+                    {lang}
+                  </option>
+                ))}
+                <option value="__custom__">Other (Type Any Language)</option>
+              </select>
+              {isCustomPdfLang && (
+                <input
+                  type="text"
+                  style={{ marginTop: 6 }}
+                  value={settings.pdfLanguage}
+                  onChange={(e) => updateField('pdfLanguage', e.target.value)}
+                  placeholder="Type PDF language..."
+                />
+              )}
+
               <label>Scanned PDF Pages (if no selectable text)</label>
               <select
                 value={scanImagesWithAI ? 'yes' : 'no'}
