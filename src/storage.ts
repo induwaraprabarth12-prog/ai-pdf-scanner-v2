@@ -20,6 +20,8 @@ export interface AISettings {
   apiKey: string;
   customHeaderName?: string;
   customHeaderPrefix?: string;
+  pdfLanguage: string;
+  chatLanguage: string;
 }
 
 export interface PageRecord {
