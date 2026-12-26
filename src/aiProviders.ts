@@ -68,7 +68,7 @@ export const AI_PROVIDERS: AIProviderPreset[] = [
     ],
     supportsVision: true,
     requiresKey: true,
-    notes: 'Excellent multilingual & image vision support.'
+    notes: 'Supports Direct Full PDF upload (<18MB), Images, and all languages.'
   },
   {
     id: 'openrouter',
@@ -275,11 +275,29 @@ export function saveSettings(settings: AISettings): void {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+function arrayBufferToBase64(buffer: ArrayBuffer): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result);
+      resolve(res.includes(',') ? res.split(',')[1] : res);
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(new Blob([buffer], { type: 'application/pdf' }));
+  });
+}
+
+interface InlinePayload {
+  mimeType: string;
+  base64: string;
+}
+
 async function sendRequestOnce(
   settings: AISettings,
   systemPrompt: string,
   userText: string,
-  imageDataUrl?: string
+  imageDataUrl?: string,
+  inlineFile?: InlinePayload
 ): Promise<{ status: number; text?: string; errorMsg?: string }> {
   const cleanBase = settings.baseUrl.replace(/\/+$/, '');
   const preset = AI_PROVIDERS.find((p) => p.id === settings.providerId);
@@ -295,6 +313,9 @@ async function sendRequestOnce(
     if (imageDataUrl) {
       const m = imageDataUrl.match(/^data:(.+?);base64,(.+)$/);
       if (m) parts.push({ inline_data: { mime_type: m[1], data: m[2] } });
+    }
+    if (inlineFile) {
+      parts.push({ inline_data: { mime_type: inlineFile.mimeType, data: inlineFile.base64 } });
     }
 
     const res = await fetch(url, {
@@ -390,10 +411,11 @@ async function sendWithRetry(
   settings: AISettings,
   systemPrompt: string,
   userText: string,
-  imageDataUrl?: string
+  imageDataUrl?: string,
+  inlineFile?: InlinePayload
 ): Promise<string> {
   for (let attempt = 0; attempt < 3; attempt++) {
-    const res = await sendRequestOnce(settings, systemPrompt, userText, imageDataUrl);
+    const res = await sendRequestOnce(settings, systemPrompt, userText, imageDataUrl, inlineFile);
     if (res.status === 200 && res.text !== undefined) return res.text;
     if ((res.status === 429 || res.status === 503) && attempt < 2) {
       await sleep(3000 * (attempt + 1));
@@ -421,15 +443,7 @@ export async function callAIVisionOCR(settings: AISettings, imageDataUrl: string
   );
 }
 
-export async function callAIStrictSearch(
-  settings: AISettings,
-  question: string,
-  candidatePages: PageRecord[]
-): Promise<string> {
-  const pagesBlock = candidatePages
-    .map((p) => `[PAGE ${p.pageNumber}]\n${p.text}\n[/PAGE ${p.pageNumber}]`)
-    .join('\n\n');
-
+function buildStrictRulesPrompt(settings: AISettings): string {
   const pdfLangRule =
     settings.pdfLanguage && settings.pdfLanguage !== 'Auto-Detect'
       ? `The document content is primarily in ${settings.pdfLanguage}.`
@@ -440,12 +454,12 @@ export async function callAIStrictSearch(
       ? `You MUST write the "summary" field in ${settings.chatLanguage}.`
       : 'Write the "summary" field in the SAME language as the user question.';
 
-  const systemPrompt = `You are a strictly factual, multilingual document verification assistant.
+  return `You are a strictly factual, multilingual document verification assistant.
 STRICT RULES:
-1. Read ONLY the provided [PAGE N] excerpts. NEVER guess, extrapolate, or use outside knowledge.
+1. Read ONLY the provided document. NEVER guess, extrapolate, or use outside knowledge.
 2. ${pdfLangRule}
 3. ${chatLangRule}
-4. If the requested topic/information is NOT explicitly present in these excerpts, return ONLY:
+4. If the requested topic/information is NOT explicitly present in the document, return ONLY:
    {"found": false, "summary": "Not found in the checked PDF pages.", "matches": []}
    (Translate that "summary" message into the required reply language from Rule 3.)
 5. If it IS found, return ONLY valid JSON:
@@ -453,14 +467,50 @@ STRICT RULES:
      "found": true,
      "summary": "A brief, accurate explanation in the required reply language from Rule 3, based strictly on the document.",
      "matches": [
-       { "page": 12, "exactQuote": "verbatim substring copied character-for-character from inside [PAGE 12]" }
+       { "page": 12, "exactQuote": "verbatim substring copied character-for-character from that exact PDF page" }
      ]
    }
-6. CRITICAL: Every "exactQuote" MUST be copied verbatim in the ORIGINAL language/script of [PAGE N] (DO NOT translate "exactQuote"), so TypeScript code can verify it 100%.`;
+6. CRITICAL: Every "exactQuote" MUST be copied verbatim in the ORIGINAL language/script of the PDF page (DO NOT translate "exactQuote"), and "page" MUST be the exact 1-based page number.`;
+}
+
+export async function callAIStrictSearch(
+  settings: AISettings,
+  question: string,
+  candidatePages: PageRecord[]
+): Promise<string> {
+  const pagesBlock = candidatePages
+    .map((p) => `[PAGE ${p.pageNumber}]\n${p.text}\n[/PAGE ${p.pageNumber}]`)
+    .join('\n\n');
 
   return sendWithRetry(
     settings,
-    systemPrompt,
+    buildStrictRulesPrompt(settings),
     `USER QUESTION:\n${question}\n\nDOCUMENT EXCERPTS:\n${pagesBlock}`
+  );
+}
+
+export async function callGeminiDirectPdfSearch(
+  settings: AISettings,
+  question: string,
+  pdfBytes: ArrayBuffer
+): Promise<string> {
+  if (settings.protocol !== 'gemini') {
+    throw new Error(
+      'Direct Full PDF upload is supported on Google Gemini. Select Google Gemini in Settings, or use "Auto-Scan ALL Pages" mode.'
+    );
+  }
+  if (pdfBytes.byteLength > 18 * 1024 * 1024) {
+    throw new Error(
+      'This PDF is over 18 MB for direct upload. Please use "Auto-Scan ALL Pages" mode instead.'
+    );
+  }
+
+  const base64 = await arrayBufferToBase64(pdfBytes);
+  return sendWithRetry(
+    settings,
+    buildStrictRulesPrompt(settings),
+    `USER QUESTION:\n${question}\n\nInspect the attached entire PDF carefully and return exact 1-based page numbers and verbatim quotes.`,
+    undefined,
+    { mimeType: 'application/pdf', base64 }
   );
 }
