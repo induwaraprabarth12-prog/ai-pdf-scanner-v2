@@ -16,7 +16,11 @@ import {
   processPhotoDataUrls,
   renderPdfPageToCanvas
 } from './pdfEngine';
-import { searchWithStrictAI } from './searchEngine';
+import {
+  searchAllPagesAuto,
+  searchDirectFullPdf,
+  searchWithStrictAI
+} from './searchEngine';
 import {
   AISettings,
   DocumentRecord,
@@ -29,6 +33,38 @@ import {
 } from './storage';
 
 type Tab = 'search' | 'upload' | 'viewer' | 'settings';
+type SearchMode = 'direct-pdf' | 'smart-35' | 'auto-all';
+
+function renderHighlightedPageText(text: string, quote: string): React.ReactNode {
+  if (!text) return '(No text extracted — view PDF image above)';
+  const clean = quote.trim();
+  if (!clean) return text;
+
+  const lowerText = text.toLowerCase();
+  const lowerQuote = clean.toLowerCase();
+  const idx = lowerText.indexOf(lowerQuote);
+
+  if (idx !== -1) {
+    return (
+      <>
+        {text.slice(0, idx)}
+        <mark
+          style={{
+            background: 'linear-gradient(90deg, rgba(56,189,248,0.35), rgba(186,230,253,0.35))',
+            color: '#e0f2fe',
+            borderBottom: '2px solid #7dd3fc',
+            padding: '1px 4px',
+            borderRadius: 4
+          }}
+        >
+          {text.slice(idx, idx + clean.length)}
+        </mark>
+        {text.slice(idx + clean.length)}
+      </>
+    );
+  }
+  return text;
+}
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('search');
@@ -36,12 +72,14 @@ export default function App() {
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null);
   const [pages, setPages] = useState<PageRecord[]>([]);
 
-  const [scanImagesWithAI, setScanImagesWithAI] = useState<boolean>(true);
+  const [scanImagesWithAI, setScanImagesWithAI] = useState<boolean>(false);
   const [startPage, setStartPage] = useState<number>(1);
   const [endPage, setEndPage] = useState<number>(0);
   const [processing, setProcessing] = useState<boolean>(false);
   const [progress, setProgress] = useState<ProcessProgress | null>(null);
 
+  const [searchMode, setSearchMode] = useState<SearchMode>('direct-pdf');
+  const [searchStatus, setSearchStatus] = useState<string>('');
   const [query, setQuery] = useState<string>('');
   const [aiResult, setAiResult] = useState<StrictAIResult | null>(null);
   const [searching, setSearching] = useState<boolean>(false);
@@ -49,7 +87,9 @@ export default function App() {
 
   const [viewerPage, setViewerPage] = useState<number>(1);
   const [viewerScale, setViewerScale] = useState<number>(1.3);
-  const [highlightedQuote, setHighlightedQuote] = useState<string>('');
+  const [highlightTarget, setHighlightTarget] = useState<{ page: number; quote: string } | null>(
+    null
+  );
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -57,6 +97,9 @@ export default function App() {
   const [settings, setSettings] = useState<AISettings>(() => loadSettings());
   const [testMsg, setTestMsg] = useState<string>('');
   const [testingKey, setTestingKey] = useState<boolean>(false);
+
+  const activeHighlightQuote =
+    highlightTarget && highlightTarget.page === viewerPage ? highlightTarget.quote : '';
 
   async function refreshDocs(selectId?: string) {
     const all = await getAllDocuments();
@@ -81,9 +124,15 @@ export default function App() {
   useEffect(() => {
     if (tab !== 'viewer' || !activeDoc) return;
     if (activeDoc.type === 'pdf' && activeDoc.pdfBytes && canvasRef.current) {
-      renderPdfPageToCanvas(activeDoc.pdfBytes, viewerPage, canvasRef.current, viewerScale);
+      renderPdfPageToCanvas(
+        activeDoc.pdfBytes,
+        viewerPage,
+        canvasRef.current,
+        viewerScale,
+        activeHighlightQuote
+      );
     }
-  }, [tab, activeDoc, viewerPage, viewerScale]);
+  }, [tab, activeDoc, viewerPage, viewerScale, activeHighlightQuote]);
 
   async function saveProcessedPdf(bytes: ArrayBuffer, fileName: string) {
     const docId = `pdf_${Date.now()}`;
@@ -219,20 +268,38 @@ export default function App() {
   }
 
   async function handleAskAI(offset = 0) {
-    if (!query.trim()) return;
+    if (!query.trim() || !activeDoc) return;
     setSearching(true);
     setBatchOffset(offset);
+    setSearchStatus('');
     try {
-      const res = await searchWithStrictAI(settings, pages, query, offset, 8);
-      setAiResult(res);
+      if (searchMode === 'direct-pdf' && activeDoc.type === 'pdf' && activeDoc.pdfBytes) {
+        setSearchStatus('Uploading entire PDF to Gemini & checking all pages...');
+        const res = await searchDirectFullPdf(
+          settings,
+          activeDoc.pdfBytes,
+          pages,
+          activeDoc.totalPages,
+          query
+        );
+        setAiResult(res);
+      } else if (searchMode === 'auto-all') {
+        const res = await searchAllPagesAuto(settings, pages, query, setSearchStatus);
+        setAiResult(res);
+      } else {
+        setSearchStatus('Checking top 35 relevant pages...');
+        const res = await searchWithStrictAI(settings, pages, query, offset, 35);
+        setAiResult(res);
+      }
     } finally {
       setSearching(false);
+      setSearchStatus('');
     }
   }
 
   function openPageInViewer(pageNum: number, quote = '') {
     setViewerPage(pageNum);
-    setHighlightedQuote(quote);
+    setHighlightTarget(quote ? { page: pageNum, quote } : null);
     setTab('viewer');
   }
 
@@ -358,6 +425,23 @@ export default function App() {
 
             <div className="card">
               <h2>Ask About Your PDF / Photos</h2>
+              <label>Search Mode</label>
+              <select
+                value={searchMode}
+                onChange={(e) => setSearchMode(e.target.value as SearchMode)}
+              >
+                <option value="direct-pdf">
+                  Direct Full PDF (Whole PDF in 1 request - Gemini, &lt;18MB)
+                </option>
+                <option value="auto-all">
+                  Auto-Scan ALL Pages (Checks 100% of pages in batches - All APIs)
+                </option>
+                <option value="smart-35">
+                  Smart Top 35 Pages (Fast, low tokens - All APIs)
+                </option>
+              </select>
+
+              <label>Question / Description</label>
               <textarea
                 dir="auto"
                 placeholder="Describe what you are looking for in any language..."
@@ -367,12 +451,17 @@ export default function App() {
               <button
                 className="btn btn-primary"
                 style={{ width: '100%', marginTop: 10 }}
-                disabled={searching || pages.length === 0}
+                disabled={searching || !activeDoc}
                 onClick={() => handleAskAI(0)}
               >
                 {searching ? 'Checking Document...' : 'Strict AI Search'}
               </button>
-              {pages.length === 0 && (
+              {searchStatus && (
+                <p className="muted" style={{ marginTop: 8 }}>
+                  {searchStatus}
+                </p>
+              )}
+              {!activeDoc && (
                 <p className="muted" style={{ marginTop: 8 }}>
                   First, go to the <b>Upload</b> tab to add a PDF or Photos, and configure your API key in <b>Settings</b>.
                 </p>
@@ -386,7 +475,12 @@ export default function App() {
                   {aiResult.summary}
                 </p>
                 {aiResult.checkedPages.length > 0 && (
-                  <div className="muted">Checked pages: {aiResult.checkedPages.join(', ')}</div>
+                  <div className="muted">
+                    Checked {aiResult.checkedPages.length} pages
+                    {aiResult.checkedPages.length <= 20
+                      ? `: ${aiResult.checkedPages.join(', ')}`
+                      : ` (Pages 1-${activeDoc?.totalPages || aiResult.checkedPages.length})`}
+                  </div>
                 )}
                 {aiResult.error && (
                   <div className="muted" style={{ color: '#fca5a5', marginTop: 6 }}>
@@ -395,32 +489,37 @@ export default function App() {
                 )}
 
                 {aiResult.matches.map((m, i) => (
-                  <div key={i} className="quote-box" dir="auto">
+                  <div
+                    key={i}
+                    className="quote-box"
+                    dir="auto"
+                    style={{ borderLeftColor: '#38bdf8' }}
+                  >
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <strong>Page {m.page}</strong>
+                      <strong style={{ color: '#7dd3fc' }}>Page {m.page}</strong>
                       <span className="muted">
-                        {m.verifiedLevel === 'exact' ? '100% Exact Verified' : 'Verified Match'}
+                        {m.verifiedLevel === 'exact' ? '100% Exact Verified' : 'Verified Page Match'}
                       </span>
                     </div>
                     <p style={{ margin: '6px 0' }}>"{m.exactQuote}"</p>
                     <button
-                      className="btn btn-success"
+                      className="btn btn-primary"
                       style={{ width: '100%', padding: 8 }}
                       onClick={() => openPageInViewer(m.page, m.exactQuote)}
                     >
-                      Open Page {m.page}
+                      Open &amp; Highlight Page {m.page}
                     </button>
                   </div>
                 ))}
 
-                {pages.length > batchOffset + 8 && (
+                {searchMode === 'smart-35' && pages.length > batchOffset + 35 && (
                   <button
                     className="btn btn-secondary"
                     style={{ width: '100%', marginTop: 10 }}
                     disabled={searching}
-                    onClick={() => handleAskAI(batchOffset + 8)}
+                    onClick={() => handleAskAI(batchOffset + 35)}
                   >
-                    Check Next 8 Pages
+                    Check Next 35 Pages
                   </button>
                 )}
               </div>
@@ -432,7 +531,7 @@ export default function App() {
           <>
             <div className="card">
               <h2>Upload PDF or Photos</h2>
-              <label>PDF / Photo Document Language (for AI Vision OCR)</label>
+              <label>PDF / Photo Document Language</label>
               <select
                 value={isCustomPdfLang ? '__custom__' : settings.pdfLanguage}
                 onChange={(e) =>
@@ -460,13 +559,17 @@ export default function App() {
                 />
               )}
 
-              <label>Scanned PDF Pages (if no selectable text)</label>
+              <label>PDF Upload Mode</label>
               <select
                 value={scanImagesWithAI ? 'yes' : 'no'}
                 onChange={(e) => setScanImagesWithAI(e.target.value === 'yes')}
               >
-                <option value="yes">Use AI Vision API for scanned/image pages</option>
-                <option value="no">Digital text PDFs only (0 OCR API calls)</option>
+                <option value="no">
+                  Fast Save (0 Upload Tokens — best for Digital PDFs &amp; Direct Full PDF)
+                </option>
+                <option value="yes">
+                  Pre-OCR every scanned PDF page with AI Vision during upload
+                </option>
               </select>
 
               <div className="row">
@@ -551,6 +654,7 @@ export default function App() {
                       setPages(loaded);
                       setViewerPage(loaded[0]?.pageNumber || 1);
                       setAiResult(null);
+                      setHighlightTarget(null);
                     }}
                   >
                     <strong>{d.name}</strong>
@@ -598,9 +702,17 @@ export default function App() {
               </div>
             </div>
 
-            {highlightedQuote && (
-              <div className="quote-box" dir="auto" style={{ marginBottom: 10 }}>
-                <strong>Matched Quote:</strong> {highlightedQuote}
+            {activeHighlightQuote && (
+              <div
+                className="quote-box"
+                dir="auto"
+                style={{
+                  marginBottom: 10,
+                  borderLeftColor: '#7dd3fc',
+                  background: 'rgba(56, 189, 248, 0.14)'
+                }}
+              >
+                <strong style={{ color: '#bae6fd' }}>Highlighted Part:</strong> {activeHighlightQuote}
               </div>
             )}
 
@@ -634,7 +746,7 @@ export default function App() {
               <div style={{ marginTop: 12 }}>
                 <label>Extracted Page Text ({currentPageData.sourceType})</label>
                 <div className="quote-box" dir="auto" style={{ borderColor: '#38bdf8', whiteSpace: 'pre-wrap' }}>
-                  {currentPageData.text || '(No text extracted)'}
+                  {renderHighlightedPageText(currentPageData.text, activeHighlightQuote)}
                 </div>
               </div>
             )}
