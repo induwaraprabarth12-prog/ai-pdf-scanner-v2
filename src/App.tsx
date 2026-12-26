@@ -150,7 +150,8 @@ export default function App() {
     if (Capacitor.isNativePlatform()) {
       setProcessing(true);
       try {
-        const picked = await FilePicker.pickImages({
+        const picked = await FilePicker.pickFiles({
+          types: ['image/*'],
           limit: 0,
           readData: true
         });
@@ -200,7 +201,6 @@ export default function App() {
     const files = Array.from(list);
     setProcessing(true);
     try {
-      // Read all files into memory immediately before async AI requests
       const dataUrls = await Promise.all(files.map((f) => fileToDataUrl(f)));
       await saveProcessedPhotos(dataUrls);
     } catch (err) {
